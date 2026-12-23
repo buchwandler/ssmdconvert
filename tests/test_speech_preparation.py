@@ -10,6 +10,7 @@ from ssmdconvert.analysis.prepare import analyze_ssmd_source
 from ssmdconvert.errors import MaterializationError
 from ssmdconvert.speech.audit import audit_ssmd
 from ssmdconvert.speech.mapping import map_analysis_changes
+from ssmdconvert.speech.profile import effective_replacements, parse_speech_profile
 from ssmdconvert.speech.reporting import build_speech_freeze_report
 from ssmdconvert.speech.workflows import materialize_analysis, summarize_changes
 
@@ -54,6 +55,44 @@ def test_shared_materialization_preserves_visible_text_and_is_idempotent(tmp_pat
     assert analysis.structures[analysis.sections[0].id].clean_text == (
         frozen_analysis.structures[frozen_analysis.sections[0].id].clean_text
     )
+    assert path.read_text(encoding="utf-8") == source
+
+
+def test_id_override_materialization_preserves_exact_source_mapping(tmp_path: Path) -> None:
+    source = _document("ID. ID's owner left. ID’s owner left. id remains.")
+    path = tmp_path / "id-override.ssmd"
+    path.write_text(source, encoding="utf-8")
+
+    profile = parse_speech_profile(
+        """schema = "ssmdconvert-speech-profile"
+version = 1
+[replacements]
+"ID" = "eye dee"
+"""
+    )
+    profile_replacements = effective_replacements(profile)
+    analysis = analyze_ssmd_source(
+        path,
+        include_titles=False,
+        pronunciations=profile_replacements,
+    )
+    mapped = map_analysis_changes(analysis)
+    id_changes = [item for item in mapped if item.change.source in {"ID", "ID's", "ID’s"}]
+
+    assert len(id_changes) == 3
+    for item in id_changes:
+        assert item.mapping_status == "exact"
+        assert item.raw_source_start is not None
+        assert item.raw_source_end is not None
+        section = analysis.sections[0]
+        assert section.ssmd[item.raw_source_start : item.raw_source_end] == item.change.source
+
+    result = materialize_analysis(analysis)
+    frozen = result.section_ssmd[analysis.sections[0].id]
+    assert frozen.count('[ID]{sub="eye dee"}') == 1
+    assert "[ID's]{sub=\"eye dee's\"} owner left." in frozen
+    assert '[ID’s]{sub="eye dee’s"} owner left.' in frozen
+    assert "id remains." in frozen
     assert path.read_text(encoding="utf-8") == source
 
 

@@ -60,6 +60,27 @@ version = 1
     assert effective["ART's"] == "art's"
 
 
+def test_id_possessive_derivation_is_case_sensitive() -> None:
+    profile = parse_speech_profile(
+        """schema = "ssmdconvert-speech-profile"
+version = 1
+[replacements]
+"ID" = "eye dee"
+"""
+    )
+
+    effective = effective_replacements(profile)
+
+    assert dict(effective) == {
+        "ID": "eye dee",
+        "ID's": "eye dee's",
+        "ID’s": "eye dee’s",
+    }
+    assert "id" not in effective
+    assert "ID'S" not in effective
+    assert "IDs" not in effective
+
+
 def test_possessive_derivation_can_be_disabled() -> None:
     profile = parse_speech_profile(
         """schema = "ssmdconvert-speech-profile"

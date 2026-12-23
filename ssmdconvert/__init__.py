@@ -47,6 +47,7 @@ from .api import (
 )
 from .books import inspect_book
 from .bundle import (
+    BUNDLE_CONVERSION_IDENTITY_SCHEMA,
     BundleConversionResult,
     BundleInspection,
     BundleSourceProvenanceInspection,
@@ -251,6 +252,7 @@ __all__ = [
     "write_speech_profile",
     "with_speech_replacement",
     "without_speech_replacement",
+    "BUNDLE_CONVERSION_IDENTITY_SCHEMA",
     "BundleConversionResult",
     "BundleInspection",
     "BundleSourceProvenanceInspection",

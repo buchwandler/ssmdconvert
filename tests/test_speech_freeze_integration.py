@@ -3,10 +3,14 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+from epub_support import make_epub
 from ssmd import parse_structure
 
 from ssmdconvert.analysis.prepare import analyze_ssmd_source
+from ssmdconvert.options import BookConversionOptions, SpeechOptions
+from ssmdconvert.services.book_conversion import convert_book_pipeline
 from ssmdconvert.speech.mapping import map_analysis_changes
+from ssmdconvert.speech.profile import effective_replacements, parse_speech_profile
 from ssmdconvert.speech.workflows import materialize_analysis
 
 
@@ -138,3 +142,93 @@ def test_existing_art_sub_alias_remains_authoritative(tmp_path: Path) -> None:
     result = materialize_analysis(analysis)
     assert result.section_ssmd[analysis.sections[0].id] == analysis.sections[0].ssmd
     assert result.section_ssmd[analysis.sections[0].id].count('[ART]{sub="A R T"}') == 1
+
+
+def test_id_pronunciation_freeze_and_preserve_with_overrides(tmp_path: Path) -> None:
+    fixture = (
+        "Please show me your ID. Bring your I.D. card. The IDs are valid. "
+        "The ID’s owner left. The ID's owner left. The id and ego. "
+        "ART is reading the ID. B-E. NASA WORLD ID123."
+    )
+    source = tmp_path / "id-pronunciation.epub"
+    make_epub(source, chapter_one_suffix=f" {fixture}")
+
+    def convert(mode: str, pronunciations: dict[str, str] | None = None):
+        return convert_book_pipeline(
+            source,
+            BookConversionOptions(
+                language="en-US",
+                speech=SpeechOptions(mode=mode, pronunciations=pronunciations or {}),
+            ),
+        )
+
+    profile = parse_speech_profile(
+        """schema = "ssmdconvert-speech-profile"
+version = 1
+[replacements]
+"ID" = "eye dee"
+"""
+    )
+    profile_replacements = dict(effective_replacements(profile))
+
+    default = convert("freeze")
+    overridden = convert("freeze", profile_replacements)
+    preserved = convert("preserve")
+    preserved_with_override = convert("preserve", profile_replacements)
+    default_ssmd = default.book.chapters[0].ssmd
+    override_ssmd = overridden.book.chapters[0].ssmd
+    preserved_ssmd = preserved.book.chapters[0].ssmd
+
+    assert '[ID]{sub="I D"}' in default_ssmd
+    assert '[I.D.]{sub="I D"}' in default_ssmd
+    assert '[IDs]{sub="I Ds"}' in default_ssmd
+    assert '[ID]{sub="I D"}’s owner left.' in default_ssmd
+    assert '[ID]{sub="I D"}\'s owner left.' in default_ssmd
+    assert "The id and ego." in default_ssmd
+    assert 'ART is reading the [ID]{sub="I D"}.' in default_ssmd
+    assert "NASA WORLD ID123." in default_ssmd
+
+    default_changes = default.speech.report["changes"]
+    assert default.speech.status == "complete"
+    assert default.book.speech_semantics["status"] == "complete"
+    assert all(change["mapping_status"] == "exact" for change in default_changes)
+    default_id_changes = [change for change in default_changes if change["source"] == "ID"]
+    assert default_id_changes
+    assert all(change["spoken"] == "I D" for change in default_id_changes)
+
+    assert '[ID]{sub="eye dee"}.' in override_ssmd
+    assert '[ID’s]{sub="eye dee’s"} owner left.' in override_ssmd
+    assert "[ID's]{sub=\"eye dee's\"} owner left." in override_ssmd
+    assert '[I.D.]{sub="I D"}' in override_ssmd
+    assert '[IDs]{sub="I Ds"}' in override_ssmd
+    assert "The id and ego." in override_ssmd
+    override_id_changes = [
+        change for change in overridden.speech.report["changes"] if change["source"] == "ID"
+    ]
+    assert override_id_changes
+    assert all(change["kind"] == "override" for change in override_id_changes)
+    assert all(change["spoken"] == "eye dee" for change in override_id_changes)
+    override_possessive_changes = [
+        change
+        for change in overridden.speech.report["changes"]
+        if change["source"] in {"ID's", "ID’s"}
+    ]
+    assert len(override_possessive_changes) == 2
+    assert all(change["kind"] == "override" for change in override_possessive_changes)
+    assert {change["spoken"] for change in override_possessive_changes} == {
+        "eye dee's",
+        "eye dee’s",
+    }
+    assert (
+        overridden.book.speech_semantics["override_fingerprint"]
+        != default.book.speech_semantics["override_fingerprint"]
+    )
+
+    assert preserved.speech.status == "preserved"
+    assert fixture in preserved_ssmd
+    assert preserved.speech.report["changes"] == ()
+    assert preserved_with_override.book.chapters[0].ssmd == preserved_ssmd
+    assert "prepared_fingerprint" not in preserved.book.speech_semantics
+    before = parse_structure(preserved_ssmd, dialect="0.9", normalize=False)
+    after = parse_structure(default_ssmd, dialect="0.9", normalize=False)
+    assert after.clean_text == before.clean_text

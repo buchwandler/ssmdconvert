@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeGuard
 
+from .conversion_identity import bundle_content_fingerprint
 from .errors import DocumentBundleError, DocumentBundleValidationError
 from .models import (
     DocumentWorkspace,
@@ -190,6 +191,15 @@ def _validate_manifest(value: Any, display: str) -> dict[str, Any]:
         _invalid(display, f"unsupported schema version: {value.get('schema_version')!r}")
     if value.get("ssmd_version") != _SSMD_VERSION:
         _invalid(display, f"unsupported SSMD version: {value.get('ssmd_version')!r}")
+    if "conversion_identity" in value and not _is_sha256(value["conversion_identity"]):
+        _invalid(display, "manifest conversion_identity must be a lowercase SHA256 digest")
+    if "conversion_content_fingerprint" in value and not _is_sha256(
+        value["conversion_content_fingerprint"]
+    ):
+        _invalid(
+            display,
+            "manifest conversion_content_fingerprint must be a lowercase SHA256 digest",
+        )
     metadata = value.get("metadata")
     if not isinstance(metadata, dict):
         _invalid(display, "manifest metadata must be a JSON object")
@@ -244,7 +254,11 @@ def _parse_manifest(raw: bytes, display: str) -> dict[str, Any]:
     return _validate_manifest(value, display)
 
 
-def _manifest_for_document(document: SsmdDocument) -> tuple[bytes, bytes]:
+def _manifest_for_document(
+    document: SsmdDocument,
+    conversion_identity: str | None = None,
+    conversion_content_fingerprint: str | None = None,
+) -> tuple[bytes, bytes]:
     if not isinstance(document, SsmdDocument):
         raise DocumentBundleError("write_document_bundle requires an SsmdDocument")
     if not isinstance(document.ssmd, str):
@@ -302,6 +316,10 @@ def _manifest_for_document(document: SsmdDocument) -> tuple[bytes, bytes]:
         raise DocumentBundleValidationError("document source media_type must be a string or None")
     if speech_semantics is not None:
         manifest["speech_semantics"] = speech_semantics
+    if conversion_identity is not None:
+        manifest["conversion_identity"] = conversion_identity
+    if conversion_content_fingerprint is not None:
+        manifest["conversion_content_fingerprint"] = conversion_content_fingerprint
     _validate_manifest(manifest, "document bundle")
     try:
         raw_manifest = json.dumps(
@@ -664,13 +682,17 @@ def write_document_bundle(
     format: Literal["directory", "zip"],
     speech_profile: SpeechReplacementProfile | None = None,
     overwrite: bool = False,
+    conversion_identity: str | None = None,
+    conversion_content_fingerprint: str | None = None,
 ) -> Path:
     """Atomically write a strict single-document directory or ZIP bundle."""
     if format not in ("directory", "zip"):
         raise DocumentBundleError("bundle format must be 'directory' or 'zip'")
     from .speech.profile import render_speech_profile
 
-    manifest, document_bytes = _manifest_for_document(document)
+    manifest, document_bytes = _manifest_for_document(
+        document, conversion_identity, conversion_content_fingerprint
+    )
     profile_bytes = (
         render_speech_profile(speech_profile).encode("utf-8")
         if speech_profile is not None
@@ -731,6 +753,30 @@ def load_document_workspace(path: str | Path) -> DocumentWorkspace:
     return result
 
 
+def read_document_conversion_identity(path: str | Path) -> str | None:
+    """Read the optional conversion identity from a validated workspace manifest."""
+    root = Path(path).expanduser().resolve(strict=True)
+    raw = _read_directory_file(
+        root,
+        "manifest.json",
+        str(root),
+        max_bytes=_MAX_MANIFEST_BYTES,
+    )
+    return _parse_manifest(raw, str(root)).get("conversion_identity")
+
+
+def read_document_conversion_content_fingerprint(path: str | Path) -> str | None:
+    """Read the optional generated-content fingerprint from a workspace manifest."""
+    root = Path(path).expanduser().resolve(strict=True)
+    raw = _read_directory_file(
+        root,
+        "manifest.json",
+        str(root),
+        max_bytes=_MAX_MANIFEST_BYTES,
+    )
+    return _parse_manifest(raw, str(root)).get("conversion_content_fingerprint")
+
+
 def refresh_document_workspace(path: str | Path) -> DocumentWorkspace:
     """Refresh the manifest digest and character count for a valid edited document."""
     workspace = load_document_workspace(path)
@@ -745,6 +791,10 @@ def refresh_document_workspace(path: str | Path) -> DocumentWorkspace:
             ),
             str(workspace.path),
         )
+        if "conversion_content_fingerprint" not in manifest:
+            manifest["conversion_content_fingerprint"] = bundle_content_fingerprint(
+                "document", [("document-0001", manifest["document"]["sha256"])]
+            )
         manifest["document"]["sha256"] = workspace.status.actual_sha256
         manifest["document"]["char_count"] = len(workspace.document.ssmd)
         _validate_manifest(manifest, str(workspace.path))

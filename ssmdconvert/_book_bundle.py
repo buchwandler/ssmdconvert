@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeGuard
 
+from .conversion_identity import bundle_content_fingerprint
 from .errors import BookBundleError, BookBundleValidationError
 from .models import Book, BookChapter, BookWorkspace, SourceInfo, WorkspaceChapterStatus
 from .render import validate_ssmd_document
@@ -161,6 +162,15 @@ def _validate_manifest(value: Any, display: str) -> dict[str, Any]:
         _invalid(display, f"unsupported schema version: {value.get('schema_version')!r}")
     if value.get("ssmd_version") != _SSMD_VERSION:
         _invalid(display, f"unsupported SSMD version: {value.get('ssmd_version')!r}")
+    if "conversion_identity" in value and not _is_sha256(value["conversion_identity"]):
+        _invalid(display, "manifest conversion_identity must be a lowercase SHA256 digest")
+    if "conversion_content_fingerprint" in value and not _is_sha256(
+        value["conversion_content_fingerprint"]
+    ):
+        _invalid(
+            display,
+            "manifest conversion_content_fingerprint must be a lowercase SHA256 digest",
+        )
     if not isinstance(value.get("metadata"), dict):
         _invalid(display, "manifest metadata must be a JSON object")
     if "speech_semantics" in value:
@@ -253,7 +263,11 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _manifest_for_book(book: Book) -> tuple[bytes, list[tuple[str, bytes]]]:
+def _manifest_for_book(
+    book: Book,
+    conversion_identity: str | None = None,
+    conversion_content_fingerprint: str | None = None,
+) -> tuple[bytes, list[tuple[str, bytes]]]:
     if not isinstance(book, Book):
         raise BookBundleError("write_book_bundle requires a Book")
 
@@ -328,6 +342,10 @@ def _manifest_for_book(book: Book) -> tuple[bytes, list[tuple[str, bytes]]]:
         if not isinstance(book.speech_semantics, Mapping):
             raise BookBundleValidationError("book speech_semantics must be a mapping or null")
         manifest["speech_semantics"] = dict(book.speech_semantics)
+    if conversion_identity is not None:
+        manifest["conversion_identity"] = conversion_identity
+    if conversion_content_fingerprint is not None:
+        manifest["conversion_content_fingerprint"] = conversion_content_fingerprint
     _validate_manifest(manifest, "book")
     try:
         manifest_bytes = json.dumps(
@@ -711,11 +729,15 @@ def write_book_bundle(
     format: Literal["directory", "zip"],
     overwrite: bool = False,
     speech_profile: SpeechReplacementProfile | None = None,
+    conversion_identity: str | None = None,
+    conversion_content_fingerprint: str | None = None,
 ) -> Path:
     """Write a complete directory or ZIP bundle atomically beside its destination."""
     if format not in ("directory", "zip"):
         raise BookBundleError("bundle format must be 'directory' or 'zip'")
-    manifest, chapters = _manifest_for_book(book)
+    manifest, chapters = _manifest_for_book(
+        book, conversion_identity, conversion_content_fingerprint
+    )
     if speech_profile is not None:
         from .speech.profile import render_speech_profile
 
@@ -908,6 +930,30 @@ def load_book_workspace(path: str | Path) -> BookWorkspace:
     )
 
 
+def read_book_conversion_identity(path: str | Path) -> str | None:
+    """Read the optional conversion identity from a validated workspace manifest."""
+    root = Path(path).expanduser().resolve(strict=True)
+    raw = _read_directory_file(
+        root,
+        "manifest.json",
+        str(root),
+        max_bytes=_MAX_MANIFEST_BYTES,
+    )
+    return _parse_manifest(raw, str(root)).get("conversion_identity")
+
+
+def read_book_conversion_content_fingerprint(path: str | Path) -> str | None:
+    """Read the optional generated-content fingerprint from a workspace manifest."""
+    root = Path(path).expanduser().resolve(strict=True)
+    raw = _read_directory_file(
+        root,
+        "manifest.json",
+        str(root),
+        max_bytes=_MAX_MANIFEST_BYTES,
+    )
+    return _parse_manifest(raw, str(root)).get("conversion_content_fingerprint")
+
+
 def refresh_book_workspace(path: str | Path) -> BookWorkspace:
     """Refresh chapter digests and character counts in a workspace manifest."""
     workspace = load_book_workspace(path)
@@ -922,6 +968,11 @@ def refresh_book_workspace(path: str | Path) -> BookWorkspace:
             ),
             str(workspace.path),
         )
+        if "conversion_content_fingerprint" not in manifest:
+            manifest["conversion_content_fingerprint"] = bundle_content_fingerprint(
+                "book",
+                [(entry["id"], entry["sha256"]) for entry in manifest["chapters"]],
+            )
         chapters_by_id = {chapter.id: chapter for chapter in workspace.book.chapters}
         status_by_id = {chapter.id: chapter for chapter in workspace.chapters}
         for entry in manifest["chapters"]:

@@ -57,6 +57,8 @@ and does not change the workspace manifest.
 
 New workspaces also contain an editable root-level `speech.toml`. The sidecar is portable configuration rather than chapter/document content: editing it does not change manifest digests or require `refresh`. Packing includes a validated canonical copy; old workspaces without the sidecar remain readable and pack with an empty profile.
 
+New workspaces store optional settings and generated-content fingerprints in the manifest. Reuse inspection compares effective conversion settings when supplied. A legacy workspace without a settings fingerprint remains readable but is reported as unknown and stale for settings-aware reuse. The generated-content fingerprint is retained by `bundle refresh`, so accepted chapter or document edits remain protected from replacement after refresh.
+
 ```bash
 ssmdconvert bundle metadata notes.ssmd-bundle --json
 ssmdconvert bundle refresh notes.ssmd-bundle --check

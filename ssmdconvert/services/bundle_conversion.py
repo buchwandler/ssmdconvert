@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from ..bundle import BundleConversionResult, write_bundle
 from ..bundle_identity import BundleKind, default_bundle_workspace_path
+from ..conversion_identity import conversion_identity_fingerprint
 from ..errors import BundleIdentityError
 from ..linguistics import SpacyPolicy
 from ..models import SsmdDocument
@@ -80,6 +81,7 @@ def convert_bundle(
                 pronunciations=selected_replacements,
             ),
         )
+        conversion_identity = conversion_identity_fingerprint(kind, options, selected_profile)
         from .book_conversion import convert_book_pipeline
 
         book_result = convert_book_pipeline(source_path, options, on_progress=on_progress)
@@ -99,6 +101,7 @@ def convert_bundle(
             destination,
             overwrite=force,
             speech_profile=selected_profile,
+            conversion_identity=conversion_identity,
         )
     else:
         if chapters != "all":
@@ -107,6 +110,9 @@ def convert_bundle(
             language=language,
             metadata_overrides={} if metadata_overrides is None else metadata_overrides,
             sequence_fallback_mode=sequence_fallback_mode or DEFAULT_SEQUENCE_FALLBACK_MODE,
+        )
+        conversion_identity = conversion_identity_fingerprint(
+            kind, document_options, selected_profile
         )
         from .document_conversion import convert_document_artifact
 
@@ -121,5 +127,6 @@ def convert_bundle(
             destination,
             overwrite=force,
             speech_profile=selected_profile,
+            conversion_identity=conversion_identity,
         )
     return BundleConversionResult(kind=kind, value=value, output=written)

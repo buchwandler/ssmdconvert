@@ -25,6 +25,7 @@ name.
 
 A workspace may also contain a root-level `speech.toml` sidecar. It is validated when present, but is intentionally not a manifest member and is not included in chapter/document content hashes. Legacy bundles without the sidecar remain valid. New public bundle writes include a canonical profile; packing a legacy workspace emits the canonical empty profile. ZIP packing places `speech.toml` after `manifest.json` and before referenced SSMD content.
 Complete `speech_semantics` may also include the optional `speech_profile_fingerprint`: the canonical SSMDConvert replacement-profile hash. It is distinct from the existing TTSReady preparation `profile_fingerprint`; older complete provenance without the optional field remains valid.
+New manifests may also include optional top-level `conversion_identity` and `conversion_content_fingerprint` SHA-256 digests. The first identifies normalized effective conversion settings and the selected speech profile. The second identifies the ordered generated chapter or document contents. New conversions write both fields; older manifests without them remain readable. Refresh preserves the generated-content fingerprint so an edit remains detectable after its per-item digest is updated. Provenance inspection with expected settings reports a missing conversion identity as unknown and stale. A content mismatch makes replacement unsafe, independently of whether settings match.
 
 ## Validation and workspace behavior
 

@@ -18,6 +18,11 @@ from .bundle_identity import (
     require_bundle_archive_path,
     require_bundle_workspace_path,
 )
+from .conversion_identity import (
+    BUNDLE_CONVERSION_IDENTITY_SCHEMA,
+    bundle_content_fingerprint,
+    conversion_identity_fingerprint,
+)
 from .errors import BundleIdentityError
 from .linguistics import SpacyPolicy
 from .models import (
@@ -28,6 +33,7 @@ from .models import (
     DocumentWorkspace,
     SsmdDocument,
 )
+from .options import BookConversionOptions, DocumentConversionOptions
 from .policy import SequenceFallbackMode
 from .progress import ProgressCallback
 from .results import BookConversionResult
@@ -65,6 +71,9 @@ class BundleSourceProvenanceInspection:
     state: Literal["match", "stale"]
     replacement_safe: bool
     reason: str | None = None
+    conversion_identity_state: Literal["match", "stale", "unknown"] | None = None
+    expected_conversion_identity: str | None = None
+    bundle_conversion_identity: str | None = None
 
     @property
     def matches(self) -> bool:
@@ -122,13 +131,19 @@ def inspect_bundle_source(source: str | Path) -> BundleInspection:
 
 
 def inspect_bundle_source_provenance(
-    source: str | Path, bundle: str | Path
+    source: str | Path,
+    bundle: str | Path,
+    *,
+    expected_conversion_options: BookConversionOptions | DocumentConversionOptions | None = None,
+    expected_speech_profile: SpeechReplacementProfile | None = None,
+    expected_pronunciations: Mapping[str, str] | None = None,
 ) -> BundleSourceProvenanceInspection:
-    """Compare a source file with the provenance recorded by an editable bundle.
+    """Compare source identity and optional effective settings with a bundle.
 
-    The bundle's structure and current editable state are validated by SSMDConvert before
-    provenance is returned. ``replacement_safe`` is false when a source-kind change or
-    user-edited bundle content makes force-reconversion unsafe.
+    Without expected conversion options, this preserves source-only inspection behavior.
+    Supplying options also requires a recorded conversion identity to match. Legacy bundles
+    without one are reported as unknown settings and stale, while ``replacement_safe``
+    remains governed only by source kind and user-edited bundle content.
     """
     source_path = Path(source).expanduser().resolve(strict=True)
     if not source_path.is_file() or source_path.name.casefold().endswith(
@@ -150,13 +165,33 @@ def inspect_bundle_source_provenance(
         assert isinstance(value, BookWorkspace)
         bundle_source = value.book.source
         bundle_source_sha256 = value.book.source_sha256
-        workspace_dirty = value.dirty
+        bundle_conversion_content_fingerprint = (
+            _book_bundle.read_book_conversion_content_fingerprint(bundle_path)
+        )
+        current_content_fingerprint = bundle_content_fingerprint(
+            "book", [(chapter.id, chapter.actual_sha256) for chapter in value.chapters]
+        )
+        workspace_dirty = value.dirty or (
+            bundle_conversion_content_fingerprint is not None
+            and current_content_fingerprint != bundle_conversion_content_fingerprint
+        )
+        bundle_conversion_identity = _book_bundle.read_book_conversion_identity(bundle_path)
     else:
         value = workspace.value
         assert isinstance(value, DocumentWorkspace)
         bundle_source = value.document.source
         bundle_source_sha256 = value.document.source_sha256
-        workspace_dirty = value.dirty
+        bundle_conversion_identity = _document_bundle.read_document_conversion_identity(bundle_path)
+        bundle_conversion_content_fingerprint = (
+            _document_bundle.read_document_conversion_content_fingerprint(bundle_path)
+        )
+        current_content_fingerprint = bundle_content_fingerprint(
+            "document", [("document-0001", value.status.actual_sha256)]
+        )
+        workspace_dirty = value.dirty or (
+            bundle_conversion_content_fingerprint is not None
+            and current_content_fingerprint != bundle_conversion_content_fingerprint
+        )
 
     bundle_source_name = bundle_source.name
     if bundle_source_name is None and bundle_source.path is not None:
@@ -164,7 +199,45 @@ def inspect_bundle_source_provenance(
     name_matches = bundle_source_name == source_path.name
     digest_matches = bundle_source_sha256 == source_sha256
     kind_matches = source_kind == workspace.kind
-    matches = kind_matches and name_matches and digest_matches and not workspace_dirty
+    source_matches = kind_matches and name_matches and digest_matches and not workspace_dirty
+
+    expected_identity: str | None = None
+    identity_state: Literal["match", "stale", "unknown"] | None = None
+    if expected_conversion_options is None:
+        if expected_speech_profile is not None or expected_pronunciations is not None:
+            raise ValueError("expected conversion options are required for settings comparison")
+    elif not kind_matches:
+        identity_state = "stale"
+    else:
+        if not isinstance(
+            expected_conversion_options, (BookConversionOptions, DocumentConversionOptions)
+        ):
+            raise TypeError("expected_conversion_options must be a bundle conversion options value")
+        from .speech.profile import with_speech_replacement
+        from .speech.profile_store import resolve_conversion_speech_profile
+
+        selected_profile = resolve_conversion_speech_profile(
+            bundle_path, expected_speech_profile
+        ).profile
+        requested_pronunciations: dict[str, str] = {}
+        if isinstance(expected_conversion_options, BookConversionOptions):
+            requested_pronunciations.update(expected_conversion_options.speech.pronunciations)
+        if expected_pronunciations is not None:
+            requested_pronunciations.update(expected_pronunciations)
+        if expected_speech_profile is not None and requested_pronunciations:
+            raise ValueError(
+                "expected_speech_profile and expected pronunciations are mutually exclusive"
+            )
+        for surface, spoken in requested_pronunciations.items():
+            selected_profile = with_speech_replacement(selected_profile, surface, spoken)
+        expected_identity = conversion_identity_fingerprint(
+            source_kind, expected_conversion_options, selected_profile
+        )
+        if bundle_conversion_identity is None:
+            identity_state = "unknown"
+        else:
+            identity_state = "match" if bundle_conversion_identity == expected_identity else "stale"
+
     reasons: list[str] = []
     if not kind_matches:
         reasons.append("source kind differs from the bundle")
@@ -174,6 +247,12 @@ def inspect_bundle_source_provenance(
         reasons.append("source content digest differs from the bundle provenance")
     if workspace_dirty:
         reasons.append("bundle contains user-edited content")
+    if identity_state == "unknown":
+        reasons.append("bundle has no conversion identity for requested settings")
+    elif identity_state == "stale":
+        reasons.append("effective conversion settings differ from bundle identity")
+    settings_match = identity_state in {None, "match"}
+    matches = source_matches and settings_match
     return BundleSourceProvenanceInspection(
         source=source_path,
         bundle=bundle_path,
@@ -188,6 +267,9 @@ def inspect_bundle_source_provenance(
         state="match" if matches else "stale",
         replacement_safe=kind_matches and not workspace_dirty,
         reason="; ".join(reasons) or None,
+        conversion_identity_state=identity_state,
+        expected_conversion_identity=expected_identity,
+        bundle_conversion_identity=bundle_conversion_identity,
     )
 
 
@@ -274,7 +356,17 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
 
     profile = read_workspace_speech_profile(root, missing="empty")
     assert profile is not None
+    conversion_identity = (
+        _book_bundle.read_book_conversion_identity(root)
+        if kind == "book"
+        else _document_bundle.read_document_conversion_identity(root)
+    )
     destination = default_bundle_archive_path(root) if output is None else Path(output).expanduser()
+    conversion_content_fingerprint = (
+        _book_bundle.read_book_conversion_content_fingerprint(root)
+        if kind == "book"
+        else _document_bundle.read_document_conversion_content_fingerprint(root)
+    )
     if not destination.name.endswith(".ssmd-bundle.zip"):
         raise BundleIdentityError("packed bundle output must end with '.ssmd-bundle.zip'")
     if destination.exists() or destination.is_symlink():
@@ -286,6 +378,8 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
             destination,
             format="zip",
             speech_profile=profile,
+            conversion_content_fingerprint=conversion_content_fingerprint,
+            conversion_identity=conversion_identity,
         )
     document_value = _document_bundle.load_document_bundle(root)
     return _document_bundle.write_document_bundle(
@@ -293,7 +387,23 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
         destination,
         format="zip",
         speech_profile=profile,
+        conversion_content_fingerprint=conversion_content_fingerprint,
+        conversion_identity=conversion_identity,
     )
+
+
+def _generated_content_fingerprint(value: BundleValue) -> str:
+    if isinstance(value, Book):
+        item_digests = [
+            (chapter.id, hashlib.sha256(chapter.ssmd.encode("utf-8")).hexdigest())
+            for chapter in value.chapters
+        ]
+        return bundle_content_fingerprint("book", item_digests)
+    if isinstance(value, SsmdDocument):
+        content = _document_bundle._canonical_document_bytes(value.ssmd)
+        item_digests = [("document-0001", hashlib.sha256(content).hexdigest())]
+        return bundle_content_fingerprint("document", item_digests)
+    raise TypeError("bundle value must be a Book or SsmdDocument")
 
 
 def write_bundle(
@@ -302,8 +412,12 @@ def write_bundle(
     *,
     overwrite: bool = False,
     speech_profile: SpeechReplacementProfile | None = None,
+    conversion_identity: str | None = None,
 ) -> Path:
     """Write a book or document bundle to a canonical directory workspace."""
+    content_fingerprint = (
+        _generated_content_fingerprint(value) if conversion_identity is not None else None
+    )
     destination = Path(output).expanduser()
     if not destination.name.endswith(".ssmd-bundle"):
         raise BundleIdentityError("bundle output must end with '.ssmd-bundle'")
@@ -320,6 +434,8 @@ def write_bundle(
             format="directory",
             overwrite=overwrite,
             speech_profile=selected_profile,
+            conversion_content_fingerprint=content_fingerprint,
+            conversion_identity=conversion_identity,
         )
     if isinstance(value, SsmdDocument):
         return _document_bundle.write_document_bundle(
@@ -328,6 +444,8 @@ def write_bundle(
             format="directory",
             overwrite=overwrite,
             speech_profile=selected_profile,
+            conversion_content_fingerprint=content_fingerprint,
+            conversion_identity=conversion_identity,
         )
     raise TypeError("bundle value must be a Book or SsmdDocument")
 
@@ -369,6 +487,7 @@ def read_current_bundle_item_bytes(source: str | Path, item_id: str) -> bytes:
 
 
 __all__ = [
+    "BUNDLE_CONVERSION_IDENTITY_SCHEMA",
     "BundleConversionResult",
     "BundleInspection",
     "BundleKind",
