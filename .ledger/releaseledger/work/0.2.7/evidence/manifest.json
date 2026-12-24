@@ -1,0 +1,42 @@
+{
+  "candidate_count": 1,
+  "candidates": [
+    {
+      "additions": 704,
+      "deletions": 12,
+      "patch_file": "be38306b1624f2bc5f98a0f808e2ba9d855c4b56.patch",
+      "patch_sha256": "4fd6e8e891b6ce2dd18730429209bfe1274392a64fb0508dbe37190bfa1c831e",
+      "paths": [
+        ".ledger/conceptledger/.ledger-project.toml",
+        ".ledger/conceptledger/config.toml",
+        ".ledger/ledger.toml",
+        ".ledger/planledger/.ledger-project.toml",
+        ".ledger/planledger/config.toml",
+        "docs/bundle-format.md",
+        "docs/bundles.md",
+        "ssmdconvert/__init__.py",
+        "ssmdconvert/_book_bundle.py",
+        "ssmdconvert/_document_bundle.py",
+        "ssmdconvert/bundle.py",
+        "ssmdconvert/conversion_identity.py",
+        "ssmdconvert/services/bundle_conversion.py",
+        "tests/test_bundle_source_provenance.py",
+        "tests/test_speech_freeze_integration.py",
+        "tests/test_speech_preparation.py",
+        "tests/test_speech_profile.py"
+      ],
+      "sha": "be38306b1624f2bc5f98a0f808e2ba9d855c4b56",
+      "short_sha": "be38306",
+      "source_ref": "git:be38306b1624f2bc5f98a0f808e2ba9d855c4b56"
+    }
+  ],
+  "git_base_ref": "0879d77f1f2af13bfca9d2f37efec59b323e8c20",
+  "git_base_sha": "0879d77f1f2af13bfca9d2f37efec59b323e8c20",
+  "git_head_ref": "be38306b1624f2bc5f98a0f808e2ba9d855c4b56",
+  "git_head_sha": "be38306b1624f2bc5f98a0f808e2ba9d855c4b56",
+  "git_object_format": "sha1",
+  "include_merges": "nontrivial",
+  "object_type": "git_evidence_manifest",
+  "release_version": "0.2.7",
+  "schema_version": 1
+}

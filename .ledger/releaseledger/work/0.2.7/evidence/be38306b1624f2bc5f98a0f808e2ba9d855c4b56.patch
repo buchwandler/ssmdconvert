@@ -1,0 +1,1152 @@
+ .ledger/conceptledger/.ledger-project.toml |   6 +
+ .ledger/conceptledger/config.toml          |   2 +
+ .ledger/ledger.toml                        |  11 ++
+ .ledger/planledger/.ledger-project.toml    |   6 +
+ .ledger/planledger/config.toml             |  14 +++
+ docs/bundle-format.md                      |   1 +
+ docs/bundles.md                            |   2 +
+ ssmdconvert/__init__.py                    |   2 +
+ ssmdconvert/_book_bundle.py                |  55 ++++++++-
+ ssmdconvert/_document_bundle.py            |  54 +++++++-
+ ssmdconvert/bundle.py                      | 135 ++++++++++++++++++--
+ ssmdconvert/conversion_identity.py         |  77 ++++++++++++
+ ssmdconvert/services/bundle_conversion.py  |   7 ++
+ tests/test_bundle_source_provenance.py     | 190 +++++++++++++++++++++++++++++
+ tests/test_speech_freeze_integration.py    |  94 ++++++++++++++
+ tests/test_speech_preparation.py           |  39 ++++++
+ tests/test_speech_profile.py               |  21 ++++
+ 17 files changed, 704 insertions(+), 12 deletions(-)
+
+diff --git a/.ledger/conceptledger/.ledger-project.toml b/.ledger/conceptledger/.ledger-project.toml
+new file mode 100644
+index 0000000..0792c79
+--- /dev/null
++++ b/.ledger/conceptledger/.ledger-project.toml
+@@ -0,0 +1,6 @@
++schema_version = 1
++layout_version = 3
++project_uuid = "a84fee3a-36d8-488f-9a27-cfdbdf07e26b"
++tool = "conceptledger"
++mount = "config"
++storage = "project"
+diff --git a/.ledger/conceptledger/config.toml b/.ledger/conceptledger/config.toml
+new file mode 100644
+index 0000000..2aca35d
+--- /dev/null
++++ b/.ledger/conceptledger/config.toml
+@@ -0,0 +1,2 @@
++schema_version = 1
++concept_schema_version = 1
+diff --git a/.ledger/ledger.toml b/.ledger/ledger.toml
+index ec25130..04e9301 100644
+--- a/.ledger/ledger.toml
++++ b/.ledger/ledger.toml
+@@ -22,3 +22,14 @@ storage = "project"
+
+ [ledgers.releaseledger.mounts.indexes]
+ storage = "cache"
++
++[ledgers.conceptledger.mounts.data]
++storage = "external"
++root = "../ledger"
++
++[ledgers.conceptledger.mounts.work]
++storage = "cache"
++
++[ledgers.planledger.mounts.data]
++storage = "external"
++root = "../ledger"
+diff --git a/.ledger/planledger/.ledger-project.toml b/.ledger/planledger/.ledger-project.toml
+new file mode 100644
+index 0000000..04ad4b0
+--- /dev/null
++++ b/.ledger/planledger/.ledger-project.toml
+@@ -0,0 +1,6 @@
++schema_version = 1
++layout_version = 3
++project_uuid = "a84fee3a-36d8-488f-9a27-cfdbdf07e26b"
++tool = "planledger"
++mount = "config"
++storage = "project"
+diff --git a/.ledger/planledger/config.toml b/.ledger/planledger/config.toml
+new file mode 100644
+index 0000000..182bd9e
+--- /dev/null
++++ b/.ledger/planledger/config.toml
+@@ -0,0 +1,14 @@
++config_version = 1
++
++[ledger]
++code = "pl"
++name = "planledger"
++
++[prompt_profiles.planning_workshop]
++enabled = true
++activation = "always"
++question_policy = "ask_one_at_a_time"
++codebase_first = true
++include_recommended_answer = true
++max_required_questions = 10
++required_question_topics = ["scope", "tests", "rollback", "risks"]
+diff --git a/docs/bundle-format.md b/docs/bundle-format.md
+index 72f8913..9995c07 100644
+--- a/docs/bundle-format.md
++++ b/docs/bundle-format.md
+@@ -25,6 +25,7 @@ name.
+
+ A workspace may also contain a root-level `speech.toml` sidecar. It is validated when present, but is intentionally not a manifest member and is not included in chapter/document content hashes. Legacy bundles without the sidecar remain valid. New public bundle writes include a canonical profile; packing a legacy workspace emits the canonical empty profile. ZIP packing places `speech.toml` after `manifest.json` and before referenced SSMD content.
+ Complete `speech_semantics` may also include the optional `speech_profile_fingerprint`: the canonical SSMDConvert replacement-profile hash. It is distinct from the existing TTSReady preparation `profile_fingerprint`; older complete provenance without the optional field remains valid.
++New manifests may also include optional top-level `conversion_identity` and `conversion_content_fingerprint` SHA-256 digests. The first identifies normalized effective conversion settings and the selected speech profile. The second identifies the ordered generated chapter or document contents. New conversions write both fields; older manifests without them remain readable. Refresh preserves the generated-content fingerprint so an edit remains detectable after its per-item digest is updated. Provenance inspection with expected settings reports a missing conversion identity as unknown and stale. A content mismatch makes replacement unsafe, independently of whether settings match.
+
+ ## Validation and workspace behavior
+
+diff --git a/docs/bundles.md b/docs/bundles.md
+index 1f756af..c9beb2a 100644
+--- a/docs/bundles.md
++++ b/docs/bundles.md
+@@ -57,6 +57,8 @@ and does not change the workspace manifest.
+
+ New workspaces also contain an editable root-level `speech.toml`. The sidecar is portable configuration rather than chapter/document content: editing it does not change manifest digests or require `refresh`. Packing includes a validated canonical copy; old workspaces without the sidecar remain readable and pack with an empty profile.
+
++New workspaces store optional settings and generated-content fingerprints in the manifest. Reuse inspection compares effective conversion settings when supplied. A legacy workspace without a settings fingerprint remains readable but is reported as unknown and stale for settings-aware reuse. The generated-content fingerprint is retained by `bundle refresh`, so accepted chapter or document edits remain protected from replacement after refresh.
++
+ ```bash
+ ssmdconvert bundle metadata notes.ssmd-bundle --json
+ ssmdconvert bundle refresh notes.ssmd-bundle --check
+diff --git a/ssmdconvert/__init__.py b/ssmdconvert/__init__.py
+index a524e22..76b5ce1 100644
+--- a/ssmdconvert/__init__.py
++++ b/ssmdconvert/__init__.py
+@@ -47,6 +47,7 @@ from .api import (
+ )
+ from .books import inspect_book
+ from .bundle import (
++    BUNDLE_CONVERSION_IDENTITY_SCHEMA,
+     BundleConversionResult,
+     BundleInspection,
+     BundleSourceProvenanceInspection,
+@@ -251,6 +252,7 @@ __all__ = [
+     "write_speech_profile",
+     "with_speech_replacement",
+     "without_speech_replacement",
++    "BUNDLE_CONVERSION_IDENTITY_SCHEMA",
+     "BundleConversionResult",
+     "BundleInspection",
+     "BundleSourceProvenanceInspection",
+diff --git a/ssmdconvert/_book_bundle.py b/ssmdconvert/_book_bundle.py
+index c55d6e6..077b508 100644
+--- a/ssmdconvert/_book_bundle.py
++++ b/ssmdconvert/_book_bundle.py
+@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
+ from pathlib import Path, PurePosixPath
+ from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeGuard
+
++from .conversion_identity import bundle_content_fingerprint
+ from .errors import BookBundleError, BookBundleValidationError
+ from .models import Book, BookChapter, BookWorkspace, SourceInfo, WorkspaceChapterStatus
+ from .render import validate_ssmd_document
+@@ -161,6 +162,15 @@ def _validate_manifest(value: Any, display: str) -> dict[str, Any]:
+         _invalid(display, f"unsupported schema version: {value.get('schema_version')!r}")
+     if value.get("ssmd_version") != _SSMD_VERSION:
+         _invalid(display, f"unsupported SSMD version: {value.get('ssmd_version')!r}")
++    if "conversion_identity" in value and not _is_sha256(value["conversion_identity"]):
++        _invalid(display, "manifest conversion_identity must be a lowercase SHA256 digest")
++    if "conversion_content_fingerprint" in value and not _is_sha256(
++        value["conversion_content_fingerprint"]
++    ):
++        _invalid(
++            display,
++            "manifest conversion_content_fingerprint must be a lowercase SHA256 digest",
++        )
+     if not isinstance(value.get("metadata"), dict):
+         _invalid(display, "manifest metadata must be a JSON object")
+     if "speech_semantics" in value:
+@@ -253,7 +263,11 @@ def _sha256(data: bytes) -> str:
+     return hashlib.sha256(data).hexdigest()
+
+
+-def _manifest_for_book(book: Book) -> tuple[bytes, list[tuple[str, bytes]]]:
++def _manifest_for_book(
++    book: Book,
++    conversion_identity: str | None = None,
++    conversion_content_fingerprint: str | None = None,
++) -> tuple[bytes, list[tuple[str, bytes]]]:
+     if not isinstance(book, Book):
+         raise BookBundleError("write_book_bundle requires a Book")
+
+@@ -328,6 +342,10 @@ def _manifest_for_book(book: Book) -> tuple[bytes, list[tuple[str, bytes]]]:
+         if not isinstance(book.speech_semantics, Mapping):
+             raise BookBundleValidationError("book speech_semantics must be a mapping or null")
+         manifest["speech_semantics"] = dict(book.speech_semantics)
++    if conversion_identity is not None:
++        manifest["conversion_identity"] = conversion_identity
++    if conversion_content_fingerprint is not None:
++        manifest["conversion_content_fingerprint"] = conversion_content_fingerprint
+     _validate_manifest(manifest, "book")
+     try:
+         manifest_bytes = json.dumps(
+@@ -711,11 +729,15 @@ def write_book_bundle(
+     format: Literal["directory", "zip"],
+     overwrite: bool = False,
+     speech_profile: SpeechReplacementProfile | None = None,
++    conversion_identity: str | None = None,
++    conversion_content_fingerprint: str | None = None,
+ ) -> Path:
+     """Write a complete directory or ZIP bundle atomically beside its destination."""
+     if format not in ("directory", "zip"):
+         raise BookBundleError("bundle format must be 'directory' or 'zip'")
+-    manifest, chapters = _manifest_for_book(book)
++    manifest, chapters = _manifest_for_book(
++        book, conversion_identity, conversion_content_fingerprint
++    )
+     if speech_profile is not None:
+         from .speech.profile import render_speech_profile
+
+@@ -908,6 +930,30 @@ def load_book_workspace(path: str | Path) -> BookWorkspace:
+     )
+
+
++def read_book_conversion_identity(path: str | Path) -> str | None:
++    """Read the optional conversion identity from a validated workspace manifest."""
++    root = Path(path).expanduser().resolve(strict=True)
++    raw = _read_directory_file(
++        root,
++        "manifest.json",
++        str(root),
++        max_bytes=_MAX_MANIFEST_BYTES,
++    )
++    return _parse_manifest(raw, str(root)).get("conversion_identity")
++
++
++def read_book_conversion_content_fingerprint(path: str | Path) -> str | None:
++    """Read the optional generated-content fingerprint from a workspace manifest."""
++    root = Path(path).expanduser().resolve(strict=True)
++    raw = _read_directory_file(
++        root,
++        "manifest.json",
++        str(root),
++        max_bytes=_MAX_MANIFEST_BYTES,
++    )
++    return _parse_manifest(raw, str(root)).get("conversion_content_fingerprint")
++
++
+ def refresh_book_workspace(path: str | Path) -> BookWorkspace:
+     """Refresh chapter digests and character counts in a workspace manifest."""
+     workspace = load_book_workspace(path)
+@@ -922,6 +968,11 @@ def refresh_book_workspace(path: str | Path) -> BookWorkspace:
+             ),
+             str(workspace.path),
+         )
++        if "conversion_content_fingerprint" not in manifest:
++            manifest["conversion_content_fingerprint"] = bundle_content_fingerprint(
++                "book",
++                [(entry["id"], entry["sha256"]) for entry in manifest["chapters"]],
++            )
+         chapters_by_id = {chapter.id: chapter for chapter in workspace.book.chapters}
+         status_by_id = {chapter.id: chapter for chapter in workspace.chapters}
+         for entry in manifest["chapters"]:
+diff --git a/ssmdconvert/_document_bundle.py b/ssmdconvert/_document_bundle.py
+index 93b92e6..fd3cc32 100644
+--- a/ssmdconvert/_document_bundle.py
++++ b/ssmdconvert/_document_bundle.py
+@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
+ from pathlib import Path, PurePosixPath
+ from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeGuard
+
++from .conversion_identity import bundle_content_fingerprint
+ from .errors import DocumentBundleError, DocumentBundleValidationError
+ from .models import (
+     DocumentWorkspace,
+@@ -190,6 +191,15 @@ def _validate_manifest(value: Any, display: str) -> dict[str, Any]:
+         _invalid(display, f"unsupported schema version: {value.get('schema_version')!r}")
+     if value.get("ssmd_version") != _SSMD_VERSION:
+         _invalid(display, f"unsupported SSMD version: {value.get('ssmd_version')!r}")
++    if "conversion_identity" in value and not _is_sha256(value["conversion_identity"]):
++        _invalid(display, "manifest conversion_identity must be a lowercase SHA256 digest")
++    if "conversion_content_fingerprint" in value and not _is_sha256(
++        value["conversion_content_fingerprint"]
++    ):
++        _invalid(
++            display,
++            "manifest conversion_content_fingerprint must be a lowercase SHA256 digest",
++        )
+     metadata = value.get("metadata")
+     if not isinstance(metadata, dict):
+         _invalid(display, "manifest metadata must be a JSON object")
+@@ -244,7 +254,11 @@ def _parse_manifest(raw: bytes, display: str) -> dict[str, Any]:
+     return _validate_manifest(value, display)
+
+
+-def _manifest_for_document(document: SsmdDocument) -> tuple[bytes, bytes]:
++def _manifest_for_document(
++    document: SsmdDocument,
++    conversion_identity: str | None = None,
++    conversion_content_fingerprint: str | None = None,
++) -> tuple[bytes, bytes]:
+     if not isinstance(document, SsmdDocument):
+         raise DocumentBundleError("write_document_bundle requires an SsmdDocument")
+     if not isinstance(document.ssmd, str):
+@@ -302,6 +316,10 @@ def _manifest_for_document(document: SsmdDocument) -> tuple[bytes, bytes]:
+         raise DocumentBundleValidationError("document source media_type must be a string or None")
+     if speech_semantics is not None:
+         manifest["speech_semantics"] = speech_semantics
++    if conversion_identity is not None:
++        manifest["conversion_identity"] = conversion_identity
++    if conversion_content_fingerprint is not None:
++        manifest["conversion_content_fingerprint"] = conversion_content_fingerprint
+     _validate_manifest(manifest, "document bundle")
+     try:
+         raw_manifest = json.dumps(
+@@ -664,13 +682,17 @@ def write_document_bundle(
+     format: Literal["directory", "zip"],
+     speech_profile: SpeechReplacementProfile | None = None,
+     overwrite: bool = False,
++    conversion_identity: str | None = None,
++    conversion_content_fingerprint: str | None = None,
+ ) -> Path:
+     """Atomically write a strict single-document directory or ZIP bundle."""
+     if format not in ("directory", "zip"):
+         raise DocumentBundleError("bundle format must be 'directory' or 'zip'")
+     from .speech.profile import render_speech_profile
+
+-    manifest, document_bytes = _manifest_for_document(document)
++    manifest, document_bytes = _manifest_for_document(
++        document, conversion_identity, conversion_content_fingerprint
++    )
+     profile_bytes = (
+         render_speech_profile(speech_profile).encode("utf-8")
+         if speech_profile is not None
+@@ -731,6 +753,30 @@ def load_document_workspace(path: str | Path) -> DocumentWorkspace:
+     return result
+
+
++def read_document_conversion_identity(path: str | Path) -> str | None:
++    """Read the optional conversion identity from a validated workspace manifest."""
++    root = Path(path).expanduser().resolve(strict=True)
++    raw = _read_directory_file(
++        root,
++        "manifest.json",
++        str(root),
++        max_bytes=_MAX_MANIFEST_BYTES,
++    )
++    return _parse_manifest(raw, str(root)).get("conversion_identity")
++
++
++def read_document_conversion_content_fingerprint(path: str | Path) -> str | None:
++    """Read the optional generated-content fingerprint from a workspace manifest."""
++    root = Path(path).expanduser().resolve(strict=True)
++    raw = _read_directory_file(
++        root,
++        "manifest.json",
++        str(root),
++        max_bytes=_MAX_MANIFEST_BYTES,
++    )
++    return _parse_manifest(raw, str(root)).get("conversion_content_fingerprint")
++
++
+ def refresh_document_workspace(path: str | Path) -> DocumentWorkspace:
+     """Refresh the manifest digest and character count for a valid edited document."""
+     workspace = load_document_workspace(path)
+@@ -745,6 +791,10 @@ def refresh_document_workspace(path: str | Path) -> DocumentWorkspace:
+             ),
+             str(workspace.path),
+         )
++        if "conversion_content_fingerprint" not in manifest:
++            manifest["conversion_content_fingerprint"] = bundle_content_fingerprint(
++                "document", [("document-0001", manifest["document"]["sha256"])]
++            )
+         manifest["document"]["sha256"] = workspace.status.actual_sha256
+         manifest["document"]["char_count"] = len(workspace.document.ssmd)
+         _validate_manifest(manifest, str(workspace.path))
+diff --git a/ssmdconvert/bundle.py b/ssmdconvert/bundle.py
+index 64c72df..0c19f39 100644
+--- a/ssmdconvert/bundle.py
++++ b/ssmdconvert/bundle.py
+@@ -18,6 +18,11 @@ from .bundle_identity import (
+     require_bundle_archive_path,
+     require_bundle_workspace_path,
+ )
++from .conversion_identity import (
++    BUNDLE_CONVERSION_IDENTITY_SCHEMA,
++    bundle_content_fingerprint,
++    conversion_identity_fingerprint,
++)
+ from .errors import BundleIdentityError
+ from .linguistics import SpacyPolicy
+ from .models import (
+@@ -28,6 +33,7 @@ from .models import (
+     DocumentWorkspace,
+     SsmdDocument,
+ )
++from .options import BookConversionOptions, DocumentConversionOptions
+ from .policy import SequenceFallbackMode
+ from .progress import ProgressCallback
+ from .results import BookConversionResult
+@@ -65,6 +71,9 @@ class BundleSourceProvenanceInspection:
+     state: Literal["match", "stale"]
+     replacement_safe: bool
+     reason: str | None = None
++    conversion_identity_state: Literal["match", "stale", "unknown"] | None = None
++    expected_conversion_identity: str | None = None
++    bundle_conversion_identity: str | None = None
+
+     @property
+     def matches(self) -> bool:
+@@ -122,13 +131,19 @@ def inspect_bundle_source(source: str | Path) -> BundleInspection:
+
+
+ def inspect_bundle_source_provenance(
+-    source: str | Path, bundle: str | Path
++    source: str | Path,
++    bundle: str | Path,
++    *,
++    expected_conversion_options: BookConversionOptions | DocumentConversionOptions | None = None,
++    expected_speech_profile: SpeechReplacementProfile | None = None,
++    expected_pronunciations: Mapping[str, str] | None = None,
+ ) -> BundleSourceProvenanceInspection:
+-    """Compare a source file with the provenance recorded by an editable bundle.
++    """Compare source identity and optional effective settings with a bundle.
+
+-    The bundle's structure and current editable state are validated by SSMDConvert before
+-    provenance is returned. ``replacement_safe`` is false when a source-kind change or
+-    user-edited bundle content makes force-reconversion unsafe.
++    Without expected conversion options, this preserves source-only inspection behavior.
++    Supplying options also requires a recorded conversion identity to match. Legacy bundles
++    without one are reported as unknown settings and stale, while ``replacement_safe``
++    remains governed only by source kind and user-edited bundle content.
+     """
+     source_path = Path(source).expanduser().resolve(strict=True)
+     if not source_path.is_file() or source_path.name.casefold().endswith(
+@@ -150,13 +165,33 @@ def inspect_bundle_source_provenance(
+         assert isinstance(value, BookWorkspace)
+         bundle_source = value.book.source
+         bundle_source_sha256 = value.book.source_sha256
+-        workspace_dirty = value.dirty
++        bundle_conversion_content_fingerprint = (
++            _book_bundle.read_book_conversion_content_fingerprint(bundle_path)
++        )
++        current_content_fingerprint = bundle_content_fingerprint(
++            "book", [(chapter.id, chapter.actual_sha256) for chapter in value.chapters]
++        )
++        workspace_dirty = value.dirty or (
++            bundle_conversion_content_fingerprint is not None
++            and current_content_fingerprint != bundle_conversion_content_fingerprint
++        )
++        bundle_conversion_identity = _book_bundle.read_book_conversion_identity(bundle_path)
+     else:
+         value = workspace.value
+         assert isinstance(value, DocumentWorkspace)
+         bundle_source = value.document.source
+         bundle_source_sha256 = value.document.source_sha256
+-        workspace_dirty = value.dirty
++        bundle_conversion_identity = _document_bundle.read_document_conversion_identity(bundle_path)
++        bundle_conversion_content_fingerprint = (
++            _document_bundle.read_document_conversion_content_fingerprint(bundle_path)
++        )
++        current_content_fingerprint = bundle_content_fingerprint(
++            "document", [("document-0001", value.status.actual_sha256)]
++        )
++        workspace_dirty = value.dirty or (
++            bundle_conversion_content_fingerprint is not None
++            and current_content_fingerprint != bundle_conversion_content_fingerprint
++        )
+
+     bundle_source_name = bundle_source.name
+     if bundle_source_name is None and bundle_source.path is not None:
+@@ -164,7 +199,45 @@ def inspect_bundle_source_provenance(
+     name_matches = bundle_source_name == source_path.name
+     digest_matches = bundle_source_sha256 == source_sha256
+     kind_matches = source_kind == workspace.kind
+-    matches = kind_matches and name_matches and digest_matches and not workspace_dirty
++    source_matches = kind_matches and name_matches and digest_matches and not workspace_dirty
++
++    expected_identity: str | None = None
++    identity_state: Literal["match", "stale", "unknown"] | None = None
++    if expected_conversion_options is None:
++        if expected_speech_profile is not None or expected_pronunciations is not None:
++            raise ValueError("expected conversion options are required for settings comparison")
++    elif not kind_matches:
++        identity_state = "stale"
++    else:
++        if not isinstance(
++            expected_conversion_options, (BookConversionOptions, DocumentConversionOptions)
++        ):
++            raise TypeError("expected_conversion_options must be a bundle conversion options value")
++        from .speech.profile import with_speech_replacement
++        from .speech.profile_store import resolve_conversion_speech_profile
++
++        selected_profile = resolve_conversion_speech_profile(
++            bundle_path, expected_speech_profile
++        ).profile
++        requested_pronunciations: dict[str, str] = {}
++        if isinstance(expected_conversion_options, BookConversionOptions):
++            requested_pronunciations.update(expected_conversion_options.speech.pronunciations)
++        if expected_pronunciations is not None:
++            requested_pronunciations.update(expected_pronunciations)
++        if expected_speech_profile is not None and requested_pronunciations:
++            raise ValueError(
++                "expected_speech_profile and expected pronunciations are mutually exclusive"
++            )
++        for surface, spoken in requested_pronunciations.items():
++            selected_profile = with_speech_replacement(selected_profile, surface, spoken)
++        expected_identity = conversion_identity_fingerprint(
++            source_kind, expected_conversion_options, selected_profile
++        )
++        if bundle_conversion_identity is None:
++            identity_state = "unknown"
++        else:
++            identity_state = "match" if bundle_conversion_identity == expected_identity else "stale"
++
+     reasons: list[str] = []
+     if not kind_matches:
+         reasons.append("source kind differs from the bundle")
+@@ -174,6 +247,12 @@ def inspect_bundle_source_provenance(
+         reasons.append("source content digest differs from the bundle provenance")
+     if workspace_dirty:
+         reasons.append("bundle contains user-edited content")
++    if identity_state == "unknown":
++        reasons.append("bundle has no conversion identity for requested settings")
++    elif identity_state == "stale":
++        reasons.append("effective conversion settings differ from bundle identity")
++    settings_match = identity_state in {None, "match"}
++    matches = source_matches and settings_match
+     return BundleSourceProvenanceInspection(
+         source=source_path,
+         bundle=bundle_path,
+@@ -188,6 +267,9 @@ def inspect_bundle_source_provenance(
+         state="match" if matches else "stale",
+         replacement_safe=kind_matches and not workspace_dirty,
+         reason="; ".join(reasons) or None,
++        conversion_identity_state=identity_state,
++        expected_conversion_identity=expected_identity,
++        bundle_conversion_identity=bundle_conversion_identity,
+     )
+
+
+@@ -274,7 +356,17 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
+
+     profile = read_workspace_speech_profile(root, missing="empty")
+     assert profile is not None
++    conversion_identity = (
++        _book_bundle.read_book_conversion_identity(root)
++        if kind == "book"
++        else _document_bundle.read_document_conversion_identity(root)
++    )
+     destination = default_bundle_archive_path(root) if output is None else Path(output).expanduser()
++    conversion_content_fingerprint = (
++        _book_bundle.read_book_conversion_content_fingerprint(root)
++        if kind == "book"
++        else _document_bundle.read_document_conversion_content_fingerprint(root)
++    )
+     if not destination.name.endswith(".ssmd-bundle.zip"):
+         raise BundleIdentityError("packed bundle output must end with '.ssmd-bundle.zip'")
+     if destination.exists() or destination.is_symlink():
+@@ -286,6 +378,8 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
+             destination,
+             format="zip",
+             speech_profile=profile,
++            conversion_content_fingerprint=conversion_content_fingerprint,
++            conversion_identity=conversion_identity,
+         )
+     document_value = _document_bundle.load_document_bundle(root)
+     return _document_bundle.write_document_bundle(
+@@ -293,17 +387,37 @@ def pack_bundle(workspace: str | Path, output: str | Path | None = None) -> Path
+         destination,
+         format="zip",
+         speech_profile=profile,
++        conversion_content_fingerprint=conversion_content_fingerprint,
++        conversion_identity=conversion_identity,
+     )
+
+
++def _generated_content_fingerprint(value: BundleValue) -> str:
++    if isinstance(value, Book):
++        item_digests = [
++            (chapter.id, hashlib.sha256(chapter.ssmd.encode("utf-8")).hexdigest())
++            for chapter in value.chapters
++        ]
++        return bundle_content_fingerprint("book", item_digests)
++    if isinstance(value, SsmdDocument):
++        content = _document_bundle._canonical_document_bytes(value.ssmd)
++        item_digests = [("document-0001", hashlib.sha256(content).hexdigest())]
++        return bundle_content_fingerprint("document", item_digests)
++    raise TypeError("bundle value must be a Book or SsmdDocument")
++
++
+ def write_bundle(
+     value: BundleValue,
+     output: str | Path,
+     *,
+     overwrite: bool = False,
+     speech_profile: SpeechReplacementProfile | None = None,
++    conversion_identity: str | None = None,
+ ) -> Path:
+     """Write a book or document bundle to a canonical directory workspace."""
++    content_fingerprint = (
++        _generated_content_fingerprint(value) if conversion_identity is not None else None
++    )
+     destination = Path(output).expanduser()
+     if not destination.name.endswith(".ssmd-bundle"):
+         raise BundleIdentityError("bundle output must end with '.ssmd-bundle'")
+@@ -320,6 +434,8 @@ def write_bundle(
+             format="directory",
+             overwrite=overwrite,
+             speech_profile=selected_profile,
++            conversion_content_fingerprint=content_fingerprint,
++            conversion_identity=conversion_identity,
+         )
+     if isinstance(value, SsmdDocument):
+         return _document_bundle.write_document_bundle(
+@@ -328,6 +444,8 @@ def write_bundle(
+             format="directory",
+             overwrite=overwrite,
+             speech_profile=selected_profile,
++            conversion_content_fingerprint=content_fingerprint,
++            conversion_identity=conversion_identity,
+         )
+     raise TypeError("bundle value must be a Book or SsmdDocument")
+
+@@ -369,6 +487,7 @@ def read_current_bundle_item_bytes(source: str | Path, item_id: str) -> bytes:
+
+
+ __all__ = [
++    "BUNDLE_CONVERSION_IDENTITY_SCHEMA",
+     "BundleConversionResult",
+     "BundleInspection",
+     "BundleKind",
+diff --git a/ssmdconvert/conversion_identity.py b/ssmdconvert/conversion_identity.py
+new file mode 100644
+index 0000000..4053a8c
+--- /dev/null
++++ b/ssmdconvert/conversion_identity.py
+@@ -0,0 +1,77 @@
++"""Deterministic identity for effective bundle conversion settings."""
++
++from __future__ import annotations
++
++import hashlib
++import json
++from typing import TYPE_CHECKING, Any
++
++from .bundle_identity import BundleKind
++from .options import BookConversionOptions, DocumentConversionOptions, thaw_metadata
++
++if TYPE_CHECKING:
++    from .speech.profile import SpeechReplacementProfile
++else:
++    SpeechReplacementProfile = Any
++
++BUNDLE_CONVERSION_IDENTITY_SCHEMA = "ssmdconvert.bundle-conversion-identity.v1"
++
++
++def conversion_identity_fingerprint(
++    kind: BundleKind,
++    options: BookConversionOptions | DocumentConversionOptions,
++    speech_profile: SpeechReplacementProfile,
++) -> str:
++    """Hash the normalized conversion settings and selected speech profile."""
++    from .speech.profile import speech_profile_fingerprint
++
++    common: dict[str, Any] = {
++        "schema": BUNDLE_CONVERSION_IDENTITY_SCHEMA,
++        "version": 1,
++        "kind": kind,
++        "speech_profile_fingerprint": speech_profile_fingerprint(speech_profile),
++    }
++    if kind == "book" and isinstance(options, BookConversionOptions):
++        common["settings"] = {
++            "chapters": options.chapters,
++            "language": options.language,
++            "metadata_overrides": thaw_metadata(options.metadata_overrides),
++            "sequence_fallback_mode": options.sequence_fallback_mode,
++            "speech_semantics": options.speech.mode,
++            "spacy": options.speech.spacy,
++        }
++    elif kind == "document" and isinstance(options, DocumentConversionOptions):
++        common["settings"] = {
++            "language": options.language,
++            "title": options.title,
++            "author": options.author,
++            "metadata_overrides": thaw_metadata(options.metadata_overrides),
++            "sequence_fallback_mode": options.sequence_fallback_mode,
++        }
++    else:
++        raise TypeError(f"conversion options do not match bundle kind {kind!r}")
++
++    canonical = json.dumps(
++        common,
++        ensure_ascii=False,
++        sort_keys=True,
++        separators=(",", ":"),
++        allow_nan=False,
++    )
++    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
++
++
++def bundle_content_fingerprint(kind: BundleKind, item_digests: list[tuple[str, str]]) -> str:
++    """Hash the ordered generated bundle content digests."""
++    canonical = json.dumps(
++        {
++            "schema": "ssmdconvert.bundle-content-identity.v1",
++            "kind": kind,
++            "items": [{"id": item_id, "sha256": digest} for item_id, digest in item_digests],
++        },
++        ensure_ascii=False,
++        sort_keys=True,
++        separators=(",", ":"),
++        allow_nan=False,
++    )
++    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+diff --git a/ssmdconvert/services/bundle_conversion.py b/ssmdconvert/services/bundle_conversion.py
+index f2c7a95..943c6fa 100644
+--- a/ssmdconvert/services/bundle_conversion.py
++++ b/ssmdconvert/services/bundle_conversion.py
+@@ -9,6 +9,7 @@ from typing import Any, Literal
+
+ from ..bundle import BundleConversionResult, write_bundle
+ from ..bundle_identity import BundleKind, default_bundle_workspace_path
++from ..conversion_identity import conversion_identity_fingerprint
+ from ..errors import BundleIdentityError
+ from ..linguistics import SpacyPolicy
+ from ..models import SsmdDocument
+@@ -80,6 +81,7 @@ def convert_bundle(
+                 pronunciations=selected_replacements,
+             ),
+         )
++        conversion_identity = conversion_identity_fingerprint(kind, options, selected_profile)
+         from .book_conversion import convert_book_pipeline
+
+         book_result = convert_book_pipeline(source_path, options, on_progress=on_progress)
+@@ -99,6 +101,7 @@ def convert_bundle(
+             destination,
+             overwrite=force,
+             speech_profile=selected_profile,
++            conversion_identity=conversion_identity,
+         )
+     else:
+         if chapters != "all":
+@@ -108,6 +111,9 @@ def convert_bundle(
+             metadata_overrides={} if metadata_overrides is None else metadata_overrides,
+             sequence_fallback_mode=sequence_fallback_mode or DEFAULT_SEQUENCE_FALLBACK_MODE,
+         )
++        conversion_identity = conversion_identity_fingerprint(
++            kind, document_options, selected_profile
++        )
+         from .document_conversion import convert_document_artifact
+
+         value = convert_document_artifact(
+@@ -121,5 +127,6 @@ def convert_bundle(
+             destination,
+             overwrite=force,
+             speech_profile=selected_profile,
++            conversion_identity=conversion_identity,
+         )
+     return BundleConversionResult(kind=kind, value=value, output=written)
+diff --git a/tests/test_bundle_source_provenance.py b/tests/test_bundle_source_provenance.py
+index 3a50ed4..b855e99 100644
+--- a/tests/test_bundle_source_provenance.py
++++ b/tests/test_bundle_source_provenance.py
+@@ -2,6 +2,8 @@ from __future__ import annotations
+
+ from pathlib import Path
+
++from epub_support import make_epub
++
+ import ssmdconvert
+
+
+@@ -42,4 +44,192 @@ def test_source_provenance_does_not_certify_replacement_of_edited_bundle(
+     inspection = ssmdconvert.inspect_bundle_source_provenance(source, bundle)
+     assert inspection.state == "stale"
+     assert inspection.replacement_safe is False
++    assert inspection.replacement_safe is False
+     assert "user-edited" in (inspection.reason or "")
++
++
++def test_source_provenance_compares_same_path_speech_profile_edits(
++    tmp_path: Path,
++) -> None:
++    source = tmp_path / "speech.epub"
++
++    make_epub(source, chapter_one_suffix=" The ID was checked.")
++    profile_path = tmp_path / "speech.toml"
++    profile_path.write_text(
++        'schema = "ssmdconvert-speech-profile"\nversion = 1\nderive_possessives = true\n\n'
++        '[replacements]\n"ID" = "eye dee"\n',
++        encoding="utf-8",
++    )
++    bundle = tmp_path / "speech.ssmd-bundle"
++    first_profile = ssmdconvert.load_speech_profile(profile_path)
++    options = ssmdconvert.BookConversionOptions(chapters="1")
++    ssmdconvert.convert_bundle(source, output=bundle, chapters="1", speech_profile=first_profile)
++
++    matching = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=options,
++        expected_speech_profile=first_profile,
++    )
++    assert matching.state == "match"
++    assert matching.conversion_identity_state == "match"
++    assert matching.expected_conversion_identity == matching.bundle_conversion_identity
++
++    profile_path.write_text(
++        'schema = "ssmdconvert-speech-profile"\nversion = 1\nderive_possessives = true\n\n'
++        '[replacements]\n"ID" = "I D"\n',
++        encoding="utf-8",
++    )
++    changed_profile = ssmdconvert.load_speech_profile(profile_path)
++    stale = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=options,
++        expected_speech_profile=changed_profile,
++    )
++    assert stale.state == "stale"
++    assert stale.source_name_matches is True
++    assert stale.source_sha256_matches is True
++    assert stale.conversion_identity_state == "stale"
++    assert stale.replacement_safe is True
++
++
++def test_source_provenance_compares_effective_overrides_and_stable_settings(
++    tmp_path: Path,
++) -> None:
++    source = tmp_path / "speech.epub"
++
++    make_epub(source, chapter_one_suffix=" The ID was checked.")
++    bundle = tmp_path / "speech.ssmd-bundle"
++    base_profile = ssmdconvert.empty_speech_profile()
++    ssmdconvert.convert_bundle(source, output=bundle, chapters="1", speech_profile=base_profile)
++    overrides = {"ID": "I D", "NASA": "N A S A"}
++    ssmdconvert.convert_bundle(
++        source,
++        output=bundle,
++        chapters="1",
++        pronunciations=overrides,
++        force=True,
++    )
++    options = ssmdconvert.BookConversionOptions(
++        chapters="1",
++        speech=ssmdconvert.SpeechOptions(pronunciations=overrides),
++    )
++
++    matching = ssmdconvert.inspect_bundle_source_provenance(
++        source, bundle, expected_conversion_options=options
++    )
++    reordered = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=ssmdconvert.BookConversionOptions(
++            chapters="1",
++            speech=ssmdconvert.SpeechOptions(pronunciations={"NASA": "N A S A", "ID": "I D"}),
++        ),
++    )
++    assert matching.state == "match"
++    assert matching.expected_conversion_identity == reordered.expected_conversion_identity
++    assert matching.expected_conversion_identity == matching.bundle_conversion_identity
++
++    changed = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=ssmdconvert.BookConversionOptions(
++            chapters="1",
++            speech=ssmdconvert.SpeechOptions(pronunciations={"ID": "eye dee"}),
++        ),
++    )
++    assert changed.state == "stale"
++    assert changed.conversion_identity_state == "stale"
++    assert changed.replacement_safe is True
++
++    changed_policy = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=ssmdconvert.BookConversionOptions(
++            chapters="1",
++            speech=ssmdconvert.SpeechOptions(spacy="lg", pronunciations=overrides),
++        ),
++    )
++    assert changed_policy.state == "stale"
++    assert changed_policy.conversion_identity_state == "stale"
++
++
++def test_source_provenance_does_not_certify_legacy_identity_or_edited_content(
++    tmp_path: Path,
++) -> None:
++    import json
++
++    source = tmp_path / "speech.epub"
++
++    make_epub(source, chapter_one_suffix=" The ID was checked.")
++    bundle = tmp_path / "speech.ssmd-bundle"
++    options = ssmdconvert.BookConversionOptions(chapters="1")
++    ssmdconvert.convert_bundle(source, output=bundle, chapters="1", speech_semantics="preserve")
++
++    manifest_path = bundle / "manifest.json"
++    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
++    manifest.pop("conversion_identity", None)
++    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
++    legacy = ssmdconvert.inspect_bundle_source_provenance(
++        source, bundle, expected_conversion_options=options
++    )
++    assert legacy.state == "stale"
++    assert legacy.conversion_identity_state == "unknown"
++    assert legacy.replacement_safe is True
++
++    workspace = ssmdconvert.load_bundle_workspace(bundle)
++    chapter_path = bundle / workspace.value.chapters[0].path
++    chapter_path.write_text('---\nssmd_version: "0.9"\n---\n\nEdited.\n', encoding="utf-8")
++    edited = ssmdconvert.inspect_bundle_source_provenance(
++        source, bundle, expected_conversion_options=options
++    )
++    assert edited.state == "stale"
++    assert edited.replacement_safe is False
++    refreshed = ssmdconvert.refresh_bundle_workspace(bundle)
++    assert refreshed.value.dirty is False
++    refreshed_edit = ssmdconvert.inspect_bundle_source_provenance(
++        source, bundle, expected_conversion_options=options
++    )
++    assert refreshed_edit.state == "stale"
++    assert refreshed_edit.replacement_safe is False
++
++
++def test_document_conversion_identity_is_persisted_and_pack_preserved(tmp_path: Path) -> None:
++    import json
++    import zipfile
++
++    source = tmp_path / "story.md"
++    source.write_text("# Story\n\nThe ID is valid.\n", encoding="utf-8")
++    bundle = tmp_path / "story.ssmd-bundle"
++    pronunciations = {"ID": "I D"}
++    ssmdconvert.convert_bundle(
++        source,
++        output=bundle,
++        language="en-US",
++        pronunciations=pronunciations,
++    )
++    options = ssmdconvert.DocumentConversionOptions(language="en-US")
++    matching = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=options,
++        expected_pronunciations=pronunciations,
++    )
++    assert matching.state == "match"
++    assert matching.conversion_identity_state == "match"
++
++    packed = ssmdconvert.pack_bundle(bundle)
++    with zipfile.ZipFile(packed) as archive:
++        manifest = json.loads(archive.read("manifest.json"))
++    assert manifest["conversion_identity"] == matching.bundle_conversion_identity
++    assert len(manifest["conversion_content_fingerprint"]) == 64
++
++    changed = ssmdconvert.inspect_bundle_source_provenance(
++        source,
++        bundle,
++        expected_conversion_options=ssmdconvert.DocumentConversionOptions(language="en-GB"),
++        expected_pronunciations=pronunciations,
++    )
++    assert changed.state == "stale"
++    assert changed.conversion_identity_state == "stale"
+diff --git a/tests/test_speech_freeze_integration.py b/tests/test_speech_freeze_integration.py
+index f418c40..ca19d6a 100644
+--- a/tests/test_speech_freeze_integration.py
++++ b/tests/test_speech_freeze_integration.py
+@@ -3,10 +3,14 @@ from __future__ import annotations
+ from collections import Counter
+ from pathlib import Path
+
++from epub_support import make_epub
+ from ssmd import parse_structure
+
+ from ssmdconvert.analysis.prepare import analyze_ssmd_source
++from ssmdconvert.options import BookConversionOptions, SpeechOptions
++from ssmdconvert.services.book_conversion import convert_book_pipeline
+ from ssmdconvert.speech.mapping import map_analysis_changes
++from ssmdconvert.speech.profile import effective_replacements, parse_speech_profile
+ from ssmdconvert.speech.workflows import materialize_analysis
+
+
+@@ -138,3 +142,93 @@ def test_existing_art_sub_alias_remains_authoritative(tmp_path: Path) -> None:
+     result = materialize_analysis(analysis)
+     assert result.section_ssmd[analysis.sections[0].id] == analysis.sections[0].ssmd
+     assert result.section_ssmd[analysis.sections[0].id].count('[ART]{sub="A R T"}') == 1
++
++
++def test_id_pronunciation_freeze_and_preserve_with_overrides(tmp_path: Path) -> None:
++    fixture = (
++        "Please show me your ID. Bring your I.D. card. The IDs are valid. "
++        "The ID’s owner left. The ID's owner left. The id and ego. "
++        "ART is reading the ID. B-E. NASA WORLD ID123."
++    )
++    source = tmp_path / "id-pronunciation.epub"
++    make_epub(source, chapter_one_suffix=f" {fixture}")
++
++    def convert(mode: str, pronunciations: dict[str, str] | None = None):
++        return convert_book_pipeline(
++            source,
++            BookConversionOptions(
++                language="en-US",
++                speech=SpeechOptions(mode=mode, pronunciations=pronunciations or {}),
++            ),
++        )
++
++    profile = parse_speech_profile(
++        """schema = "ssmdconvert-speech-profile"
++version = 1
++[replacements]
++"ID" = "eye dee"
++"""
++    )
++    profile_replacements = dict(effective_replacements(profile))
++
++    default = convert("freeze")
++    overridden = convert("freeze", profile_replacements)
++    preserved = convert("preserve")
++    preserved_with_override = convert("preserve", profile_replacements)
++    default_ssmd = default.book.chapters[0].ssmd
++    override_ssmd = overridden.book.chapters[0].ssmd
++    preserved_ssmd = preserved.book.chapters[0].ssmd
++
++    assert '[ID]{sub="I D"}' in default_ssmd
++    assert '[I.D.]{sub="I D"}' in default_ssmd
++    assert '[IDs]{sub="I Ds"}' in default_ssmd
++    assert '[ID]{sub="I D"}’s owner left.' in default_ssmd
++    assert '[ID]{sub="I D"}\'s owner left.' in default_ssmd
++    assert "The id and ego." in default_ssmd
++    assert 'ART is reading the [ID]{sub="I D"}.' in default_ssmd
++    assert "NASA WORLD ID123." in default_ssmd
++
++    default_changes = default.speech.report["changes"]
++    assert default.speech.status == "complete"
++    assert default.book.speech_semantics["status"] == "complete"
++    assert all(change["mapping_status"] == "exact" for change in default_changes)
++    default_id_changes = [change for change in default_changes if change["source"] == "ID"]
++    assert default_id_changes
++    assert all(change["spoken"] == "I D" for change in default_id_changes)
++
++    assert '[ID]{sub="eye dee"}.' in override_ssmd
++    assert '[ID’s]{sub="eye dee’s"} owner left.' in override_ssmd
++    assert "[ID's]{sub=\"eye dee's\"} owner left." in override_ssmd
++    assert '[I.D.]{sub="I D"}' in override_ssmd
++    assert '[IDs]{sub="I Ds"}' in override_ssmd
++    assert "The id and ego." in override_ssmd
++    override_id_changes = [
++        change for change in overridden.speech.report["changes"] if change["source"] == "ID"
++    ]
++    assert override_id_changes
++    assert all(change["kind"] == "override" for change in override_id_changes)
++    assert all(change["spoken"] == "eye dee" for change in override_id_changes)
++    override_possessive_changes = [
++        change
++        for change in overridden.speech.report["changes"]
++        if change["source"] in {"ID's", "ID’s"}
++    ]
++    assert len(override_possessive_changes) == 2
++    assert all(change["kind"] == "override" for change in override_possessive_changes)
++    assert {change["spoken"] for change in override_possessive_changes} == {
++        "eye dee's",
++        "eye dee’s",
++    }
++    assert (
++        overridden.book.speech_semantics["override_fingerprint"]
++        != default.book.speech_semantics["override_fingerprint"]
++    )
++
++    assert preserved.speech.status == "preserved"
++    assert fixture in preserved_ssmd
++    assert preserved.speech.report["changes"] == ()
++    assert preserved_with_override.book.chapters[0].ssmd == preserved_ssmd
++    assert "prepared_fingerprint" not in preserved.book.speech_semantics
++    before = parse_structure(preserved_ssmd, dialect="0.9", normalize=False)
++    after = parse_structure(default_ssmd, dialect="0.9", normalize=False)
++    assert after.clean_text == before.clean_text
+diff --git a/tests/test_speech_preparation.py b/tests/test_speech_preparation.py
+index 2cc5e8a..4661db6 100644
+--- a/tests/test_speech_preparation.py
++++ b/tests/test_speech_preparation.py
+@@ -10,6 +10,7 @@ from ssmdconvert.analysis.prepare import analyze_ssmd_source
+ from ssmdconvert.errors import MaterializationError
+ from ssmdconvert.speech.audit import audit_ssmd
+ from ssmdconvert.speech.mapping import map_analysis_changes
++from ssmdconvert.speech.profile import effective_replacements, parse_speech_profile
+ from ssmdconvert.speech.reporting import build_speech_freeze_report
+ from ssmdconvert.speech.workflows import materialize_analysis, summarize_changes
+
+@@ -57,6 +58,44 @@ def test_shared_materialization_preserves_visible_text_and_is_idempotent(tmp_pat
+     assert path.read_text(encoding="utf-8") == source
+
+
++def test_id_override_materialization_preserves_exact_source_mapping(tmp_path: Path) -> None:
++    source = _document("ID. ID's owner left. ID’s owner left. id remains.")
++    path = tmp_path / "id-override.ssmd"
++    path.write_text(source, encoding="utf-8")
++
++    profile = parse_speech_profile(
++        """schema = "ssmdconvert-speech-profile"
++version = 1
++[replacements]
++"ID" = "eye dee"
++"""
++    )
++    profile_replacements = effective_replacements(profile)
++    analysis = analyze_ssmd_source(
++        path,
++        include_titles=False,
++        pronunciations=profile_replacements,
++    )
++    mapped = map_analysis_changes(analysis)
++    id_changes = [item for item in mapped if item.change.source in {"ID", "ID's", "ID’s"}]
++
++    assert len(id_changes) == 3
++    for item in id_changes:
++        assert item.mapping_status == "exact"
++        assert item.raw_source_start is not None
++        assert item.raw_source_end is not None
++        section = analysis.sections[0]
++        assert section.ssmd[item.raw_source_start : item.raw_source_end] == item.change.source
++
++    result = materialize_analysis(analysis)
++    frozen = result.section_ssmd[analysis.sections[0].id]
++    assert frozen.count('[ID]{sub="eye dee"}') == 1
++    assert "[ID's]{sub=\"eye dee's\"} owner left." in frozen
++    assert '[ID’s]{sub="eye dee’s"} owner left.' in frozen
++    assert "id remains." in frozen
++    assert path.read_text(encoding="utf-8") == source
++
++
+ def test_materialization_refuses_unresolved_language_without_writing(tmp_path: Path) -> None:
+     path = tmp_path / "unresolved.ssmd"
+     path.write_text(_document("Measure 5 kg.", language=None), encoding="utf-8")
+diff --git a/tests/test_speech_profile.py b/tests/test_speech_profile.py
+index a7ce114..8e40486 100644
+--- a/tests/test_speech_profile.py
++++ b/tests/test_speech_profile.py
+@@ -60,6 +60,27 @@ version = 1
+     assert effective["ART's"] == "art's"
+
+
++def test_id_possessive_derivation_is_case_sensitive() -> None:
++    profile = parse_speech_profile(
++        """schema = "ssmdconvert-speech-profile"
++version = 1
++[replacements]
++"ID" = "eye dee"
++"""
++    )
++
++    effective = effective_replacements(profile)
++
++    assert dict(effective) == {
++        "ID": "eye dee",
++        "ID's": "eye dee's",
++        "ID’s": "eye dee’s",
++    }
++    assert "id" not in effective
++    assert "ID'S" not in effective
++    assert "IDs" not in effective
++
++
+ def test_possessive_derivation_can_be_disabled() -> None:
+     profile = parse_speech_profile(
+         """schema = "ssmdconvert-speech-profile"

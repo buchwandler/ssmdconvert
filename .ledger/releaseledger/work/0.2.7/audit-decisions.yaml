@@ -1,0 +1,28 @@
+rows:
+  - sha: be38306b1624f2bc5f98a0f808e2ba9d855c4b56
+    inspected: true
+    inspected_paths:
+      - .ledger/conceptledger/.ledger-project.toml
+      - .ledger/conceptledger/config.toml
+      - .ledger/ledger.toml
+      - .ledger/planledger/.ledger-project.toml
+      - .ledger/planledger/config.toml
+      - docs/bundle-format.md
+      - docs/bundles.md
+      - ssmdconvert/__init__.py
+      - ssmdconvert/_book_bundle.py
+      - ssmdconvert/_document_bundle.py
+      - ssmdconvert/bundle.py
+      - ssmdconvert/conversion_identity.py
+      - ssmdconvert/services/bundle_conversion.py
+      - tests/test_bundle_source_provenance.py
+      - tests/test_speech_freeze_integration.py
+      - tests/test_speech_preparation.py
+      - tests/test_speech_profile.py
+    observed_behavior: "Bundle provenance compares effective conversion settings and detects generated content edits after refresh; fingerprints persist through packing"
+    public_impact: public
+    decision: accepted
+    target_entry_key: null
+    target_entry_id: null
+    notes: ""
+    stale: false

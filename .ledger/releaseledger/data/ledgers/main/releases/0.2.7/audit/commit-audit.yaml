@@ -1,0 +1,66 @@
+schema_version: 1
+object_type: commit_audit_sheet
+versioning:
+  schema_version: 1
+  revision: 3
+release_version: 0.2.7
+git_base_ref: v0.2.6
+git_base_sha: 0879d77f1f2af13bfca9d2f37efec59b323e8c20
+git_head_ref: HEAD
+git_head_sha: be38306b1624f2bc5f98a0f808e2ba9d855c4b56
+git_range: 0879d77f1f2af13bfca9d2f37efec59b323e8c20..be38306b1624f2bc5f98a0f808e2ba9d855c4b56
+commit_count: 1
+rows:
+  - sha: be38306b1624f2bc5f98a0f808e2ba9d855c4b56
+    source_ref: git:be38306b1624f2bc5f98a0f808e2ba9d855c4b56
+    short_sha: be38306
+    changed_paths:
+      - .ledger/conceptledger/.ledger-project.toml
+      - .ledger/conceptledger/config.toml
+      - .ledger/ledger.toml
+      - .ledger/planledger/.ledger-project.toml
+      - .ledger/planledger/config.toml
+      - docs/bundle-format.md
+      - docs/bundles.md
+      - ssmdconvert/__init__.py
+      - ssmdconvert/_book_bundle.py
+      - ssmdconvert/_document_bundle.py
+      - ssmdconvert/bundle.py
+      - ssmdconvert/conversion_identity.py
+      - ssmdconvert/services/bundle_conversion.py
+      - tests/test_bundle_source_provenance.py
+      - tests/test_speech_freeze_integration.py
+      - tests/test_speech_preparation.py
+      - tests/test_speech_profile.py
+    stats:
+      files_changed: 17
+      insertions: 704
+      deletions: 12
+    inspected: true
+    inspected_paths:
+      - .ledger/conceptledger/.ledger-project.toml
+      - .ledger/conceptledger/config.toml
+      - .ledger/ledger.toml
+      - .ledger/planledger/.ledger-project.toml
+      - .ledger/planledger/config.toml
+      - docs/bundle-format.md
+      - docs/bundles.md
+      - ssmdconvert/__init__.py
+      - ssmdconvert/_book_bundle.py
+      - ssmdconvert/_document_bundle.py
+      - ssmdconvert/bundle.py
+      - ssmdconvert/conversion_identity.py
+      - ssmdconvert/services/bundle_conversion.py
+      - tests/test_bundle_source_provenance.py
+      - tests/test_speech_freeze_integration.py
+      - tests/test_speech_preparation.py
+      - tests/test_speech_profile.py
+    observed_behavior:
+      Bundle provenance compares effective conversion settings and
+      detects generated content edits after refresh; fingerprints persist through packing
+    public_impact: public
+    decision: accepted
+    stale: false
+    evidence_subject: "feat: bundle conversion improved"
+    target_entry_id: entry-0001
+    notes: ""
